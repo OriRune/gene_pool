@@ -18,6 +18,7 @@ describe("builder validation", () => {
       metabolism: seedGrazer(new Rng(1)).metabolism,
       appearance: { hue: 0, saturation: 0.5, lightness: 0.5, pattern: 0, patternKind: 0, transparency: 0 },
       locomotion: { mode: "undulate", tailBias: 0.5, pulseRate: 1, rowPower: 0.4 },
+      trophic: "heterotroph",
       reproduction: "asexual",
     };
     const warnings = validateGenome(genome);

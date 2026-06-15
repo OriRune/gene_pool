@@ -84,7 +84,7 @@ describe("locomotion genetics", () => {
     let switched = false;
     for (let i = 0; i < 800; i++) {
       g = mutate(g, rng, 2);
-      expect(["undulate", "fish", "pulse", "drift"]).toContain(g.locomotion.mode);
+      expect(["undulate", "fish", "pulse", "drift", "row"]).toContain(g.locomotion.mode);
       if (g.locomotion.mode !== "undulate") switched = true;
       // still builds.
       buildPhenotype(g, { x: 0, y: 0 }, 0);

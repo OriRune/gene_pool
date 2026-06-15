@@ -98,8 +98,8 @@ export interface AppearanceGenes {
 }
 
 /** How a creature propels itself. Evolvable; applied to the free-form body. */
-export type LocomotionMode = "undulate" | "fish" | "pulse" | "drift";
-export const LOCOMOTION_MODES: LocomotionMode[] = ["undulate", "fish", "pulse", "drift"];
+export type LocomotionMode = "undulate" | "fish" | "pulse" | "drift" | "row";
+export const LOCOMOTION_MODES: LocomotionMode[] = ["undulate", "fish", "pulse", "drift", "row"];
 
 export interface LocomotionGenes {
   mode: LocomotionMode;
@@ -111,12 +111,25 @@ export interface LocomotionGenes {
   rowPower: number;
 }
 
+/**
+ * Trophic strategy. A strict split: autotrophs photosynthesise and may NOT have
+ * mouths or digestive organs; heterotrophs eat and may NOT have leaves. (Spikes
+ * and toxins are allowed on both as defenses.) Evolvable via a rare mutation.
+ */
+export type TrophicType = "autotroph" | "heterotroph";
+
+/** Parts an autotroph may never have (the feeding apparatus). */
+export const AUTOTROPH_FORBIDDEN: PartType[] = ["mouth", "digestive"];
+/** Parts a heterotroph may never have. */
+export const HETEROTROPH_FORBIDDEN: PartType[] = ["leaf"];
+
 export interface Genome {
   segments: SegmentGene[];
   brain: BrainGenes;
   metabolism: MetabolismGenes;
   appearance: AppearanceGenes;
   locomotion: LocomotionGenes;
+  trophic: TrophicType;
   /** Reproduction style available to this lineage. */
   reproduction: "asexual" | "sexual" | "both";
 }
@@ -140,5 +153,31 @@ export const defaultLocomotion = (): LocomotionGenes => ({
 export function normalizeGenome(g: Genome): Genome {
   if (!g.locomotion) g.locomotion = defaultLocomotion();
   if (g.appearance && g.appearance.patternKind === undefined) g.appearance.patternKind = 0;
+  if (!g.trophic) g.trophic = inferTrophic(g);
+  sanitizeTrophic(g);
   return g;
+}
+
+/** Infer trophic type from a legacy genome's parts (mouth wins, else leaf -> plant). */
+export function inferTrophic(g: Genome): TrophicType {
+  const has = (t: PartType) => g.segments.some((s) => s.parts.some((p) => p.type === t));
+  if (has("mouth")) return "heterotroph";
+  if (has("leaf")) return "autotroph";
+  return "heterotroph";
+}
+
+/** Drop any parts forbidden for the genome's trophic type (enforces plant XOR animal). */
+export function sanitizeTrophic(g: Genome): Genome {
+  const forbidden = g.trophic === "autotroph" ? AUTOTROPH_FORBIDDEN : HETEROTROPH_FORBIDDEN;
+  if (!forbidden.length) return g;
+  for (const seg of g.segments) {
+    seg.parts = seg.parts.filter((p) => !forbidden.includes(p.type));
+  }
+  return g;
+}
+
+/** Part types this trophic type is allowed to grow (used by mutation). */
+export function allowedParts(trophic: TrophicType): PartType[] {
+  const forbidden = trophic === "autotroph" ? AUTOTROPH_FORBIDDEN : HETEROTROPH_FORBIDDEN;
+  return PART_TYPES.filter((t) => !forbidden.includes(t));
 }

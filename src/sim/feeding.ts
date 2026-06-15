@@ -5,7 +5,7 @@ import { finalizeAggregates } from "../morphology/builder";
 
 const BITE_REACH = 9;
 /** Energy yielded per unit of edible tissue consumed. */
-const TISSUE_ENERGY = 14;
+const TISSUE_ENERGY = 20;
 
 /**
  * Resolve biting. For each creature attempting a bite, its mouth(s) look for the
@@ -27,7 +27,8 @@ export function resolveFeeding(c: Creature, grid: SpatialHash<Creature>, dt: num
       let bestD = reach * reach;
 
       grid.queryRadius(mouth.worldPos, queryR, (other) => {
-        if (other === c || !other.alive) return;
+        // Living prey and lingering corpses are both edible.
+        if (other === c || (!other.alive && !other.corpse)) return;
         for (let i = 0; i < other.phenotype.segments.length; i++) {
           const oseg = other.phenotype.segments[i];
           const mid = segMidpoint(other, oseg);
@@ -100,11 +101,15 @@ function bite(
   if (seg.health <= 0) destroySegment(victim, segIdx);
 }
 
-function destroySegment(victim: Creature, segIdx: number): void {
-  // Losing the root (head) or dropping below one segment kills the creature.
+export function destroySegment(victim: Creature, segIdx: number): void {
+  // Losing the root (head) or dropping below one segment finishes the body off.
   if (segIdx === 0 || victim.phenotype.segments.length <= 1) {
-    victim.alive = false;
-    victim.deathCause = "eaten";
+    if (victim.corpse) {
+      victim.corpseTimer = 0; // fully scavenged -> remove next step
+    } else {
+      victim.alive = false;
+      victim.deathCause = "eaten";
+    }
     return;
   }
   const seg = victim.phenotype.segments[segIdx];

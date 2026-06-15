@@ -43,6 +43,10 @@ export class App {
   private recBtn!: HTMLButtonElement;
   private recorder: MediaRecorder | null = null;
   private recChunks: Blob[] = [];
+  /** Creature the camera is tracking (set by clicking, cleared by panning / clicking water). */
+  private followTarget: Creature | null = null;
+  /** Snap instantly to a freshly-clicked target before easing on later frames. */
+  private followLockOn = false;
 
   constructor(private canvas: HTMLCanvasElement, private uiLayer: HTMLElement, cfg: WorldConfig) {
     this.world = new World(cfg);
@@ -85,7 +89,22 @@ export class App {
       }
     }
 
-    if (this.selected && !this.selected.alive) this.selected = null;
+    // Camera follow: smoothly track the clicked creature (or its corpse).
+    if (this.followTarget) {
+      const t = this.followTarget;
+      if (t.alive || t.corpse) {
+        if (this.followLockOn) {
+          this.renderer.camera.centerOn(t.position()); // snap on first lock-on
+          this.followLockOn = false;
+        } else {
+          this.renderer.camera.follow(t.position(), elapsed);
+        }
+      } else {
+        this.followTarget = null;
+      }
+    }
+    // Drop a selection only once it has fully decayed (keep it through corpse stage).
+    if (this.selected && !this.selected.alive && !this.selected.corpse) this.selected = null;
     this.renderer.draw(this.world, this.selected, this.overlays);
     this.updateHud();
     this.updateInspect();
@@ -359,7 +378,10 @@ export class App {
       if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
-      if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+      if (Math.abs(dx) + Math.abs(dy) > 3) {
+        moved = true;
+        this.followTarget = null; // manual pan takes over from camera follow
+      }
       cam.panBy(dx, dy);
       lastX = e.clientX;
       lastY = e.clientY;
@@ -408,7 +430,7 @@ export class App {
     let best: Creature | null = null;
     let bestD = Infinity;
     for (const c of this.world.creatures) {
-      if (!c.alive) continue;
+      if (!c.alive && !c.corpse) continue;
       const d = distSq(world, c.position());
       const r = (c.phenotype.boundRadius + 6) ** 2;
       if (d < r && d < bestD) {
@@ -417,6 +439,9 @@ export class App {
       }
     }
     this.selected = best;
+    // Clicking a creature follows it; clicking empty water clears follow.
+    this.followTarget = best;
+    this.followLockOn = best !== null;
   }
 }
 

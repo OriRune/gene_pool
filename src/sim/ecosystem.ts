@@ -1,10 +1,10 @@
 import type { World } from "./world";
-import { seedAutotroph, seedGrazer, seedEel, seedFish, seedJelly } from "../genome/genes";
+import { seedAutotroph, seedGrazer, seedEel, seedFish, seedJelly, seedRower } from "../genome/genes";
 import type { Genome } from "../genome/genome";
 import type { Rng } from "../core/rng";
 
-/** Animal seeds spanning the four swim styles, so variety exists from day one. */
-const ANIMAL_SEEDS: Array<(rng: Rng) => Genome> = [seedGrazer, seedEel, seedFish, seedJelly];
+/** Animal seeds spanning the swim styles, so variety exists from day one. */
+const ANIMAL_SEEDS: Array<(rng: Rng) => Genome> = [seedGrazer, seedEel, seedFish, seedJelly, seedRower];
 
 /**
  * Keeps the pool alive. Seeds the initial population and — per the concept's
@@ -14,6 +14,8 @@ const ANIMAL_SEEDS: Array<(rng: Rng) => Genome> = [seedGrazer, seedEel, seedFish
 export class Ecosystem {
   /** Minimum autotrophs to maintain when rescue is enabled. */
   minAutotrophs = 12;
+  /** Minimum heterotrophs to keep the animal niche from permanently collapsing. */
+  minHeterotrophs = 10;
   rescueEnabled = true;
   private reseedTimer = 0;
 
@@ -38,7 +40,10 @@ export class Ecosystem {
     this.reseedTimer = 2;
 
     const w = this.world;
-    const autotrophs = w.creatures.filter((c) => c.alive && c.isAutotroph()).length;
+    let autotrophs = 0;
+    let heterotrophs = 0;
+    for (const c of w.creatures)
+      if (c.alive) (c.isAutotroph() ? autotrophs++ : heterotrophs++);
 
     // Slowly replenish autotrophs (the food base) toward the minimum.
     if (autotrophs < this.minAutotrophs) {
@@ -47,6 +52,17 @@ export class Ecosystem {
         w.spawn(seedAutotroph(w.rng), w.randomPoint(), w.rng.range(0, Math.PI * 2), 30, 0, null);
       }
       w.bus.emit("reseed", { count: add, reason: "autotroph replenish" });
+    }
+
+    // Keep a viable animal niche: pure heterotrophs can't arise from plants
+    // anymore (strict trophic split), so gently reseed them toward the minimum.
+    if (heterotrophs < this.minHeterotrophs && autotrophs > 4) {
+      const add = Math.min(2, this.minHeterotrophs - heterotrophs);
+      for (let i = 0; i < add; i++) {
+        const seed = ANIMAL_SEEDS[w.rng.int(0, ANIMAL_SEEDS.length)];
+        w.spawn(seed(w.rng), w.randomPoint(), w.rng.range(0, Math.PI * 2), 45, 0, null);
+      }
+      w.bus.emit("reseed", { count: add, reason: "heterotroph replenish" });
     }
 
     // Total collapse rescue: reseed a starter community.

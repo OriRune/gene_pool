@@ -12,19 +12,21 @@ export function genomeDistance(a: Genome, b: Genome): number {
   d += Math.abs(a.segments.length - b.segments.length) * 1.5;
   d += muscleCount(a) !== muscleCount(b) ? Math.abs(muscleCount(a) - muscleCount(b)) * 0.8 : 0;
 
-  // Part-count profile distance (per part type).
+  // Part-count profile distance (per part type) — iterate the UNION of types in
+  // both genomes so the metric is symmetric (a type only in b must still count).
   const pa = partProfile(a);
   const pb = partProfile(b);
-  for (const t of Object.keys(pa) as PartType[]) d += Math.abs((pa[t] ?? 0) - (pb[t] ?? 0)) * 0.7;
+  const types = new Set<PartType>([...(Object.keys(pa) as PartType[]), ...(Object.keys(pb) as PartType[])]);
+  for (const t of types) d += Math.abs((pa[t] ?? 0) - (pb[t] ?? 0)) * 0.7;
 
   // Diet tendency (plant vs animal mouth efficiency).
   d += Math.abs(dietBias(a) - dietBias(b)) * 2;
 
-  // The autotroph/animal divide is a major ecological split — weigh the
-  // presence of photosynthesis vs a mouth heavily so plants and grazers are
-  // never lumped into one species.
-  if (hasLeaf(a) !== hasLeaf(b)) d += 2;
-  if (hasMouth(a) !== hasMouth(b)) d += 2;
+  // The plant/animal divide is the major ecological split — a hard trophic
+  // mismatch keeps autotrophs and heterotrophs in separate species.
+  if (a.trophic !== b.trophic) d += 3;
+  if (hasLeaf(a) !== hasLeaf(b)) d += 1.5;
+  if (hasMouth(a) !== hasMouth(b)) d += 1.5;
 
   // Brain profile.
   d += vecDist(brainVec(a), brainVec(b)) * 1.0;

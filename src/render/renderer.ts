@@ -87,7 +87,7 @@ export class Renderer {
     drawCreatureBody(ctx, camera, c, env);
 
     // Energy tint dot at centroid when low (helps spot dying creatures).
-    if (c.energyFraction() < 0.25) {
+    if (c.alive && c.energyFraction() < 0.25) {
       const ctr = camera.worldToScreen(c.position());
       ctx.fillStyle = "rgba(255,90,90,0.5)";
       ctx.beginPath();

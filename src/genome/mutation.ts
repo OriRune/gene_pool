@@ -1,4 +1,4 @@
-import { cloneGenome, PART_TYPES } from "./genome";
+import { cloneGenome, allowedParts, sanitizeTrophic } from "./genome";
 import type { Genome, SegmentGene, PartGene } from "./genome";
 import { PART_REGISTRY } from "../morphology/partRegistry";
 import { makePart } from "./genes";
@@ -41,7 +41,10 @@ export function mutate(parent: Genome, rng: Rng, rate: number): Genome {
   // --- Rare: mode / diet / duplication ---
   if (rng.chance(0.02 * rate)) flipReproduction(g, rng);
   if (rng.chance(0.015 * rate)) duplicateChain(g, rng);
+  if (rng.chance(0.008 * rate)) switchTrophic(g, rng);
 
+  // Enforce the plant XOR animal rule on whatever the mutations produced.
+  sanitizeTrophic(g);
   return g;
 }
 
@@ -66,6 +69,25 @@ function jitterAppearance(g: Genome, rng: Rng, rate: number): void {
   if (rng.chance(0.2 * rate)) g.appearance.transparency = clamp(g.appearance.transparency + rng.gaussian(0, 0.08), 0, 0.6);
   if (rng.chance(0.08 * rate)) g.appearance.patternKind = rng.int(0, 4);
   if (rng.chance(0.2 * rate)) g.appearance.pattern = clamp(g.appearance.pattern + rng.gaussian(0, 0.2), 0, 1);
+  biasHueByTrophic(g);
+}
+
+/**
+ * Keep color reading plant-vs-animal as it evolves: pull autotrophs gently into
+ * the green/teal band; nudge heterotrophs out of the pure-green band.
+ */
+function biasHueByTrophic(g: Genome): void {
+  let h = g.appearance.hue;
+  if (g.trophic === "autotroph") {
+    // Soft pull toward green (center ~140), staying in ~[100,190].
+    h = h + (140 - h) * 0.15;
+    if (h < 100) h = 100;
+    if (h > 190) h = 190;
+  } else if (h > 110 && h < 170) {
+    // Push animals away from the plant band toward the nearer edge.
+    h = h < 140 ? 105 : 175;
+  }
+  g.appearance.hue = (h + 360) % 360;
 }
 
 /** Tune the active swim style's parameters. */
@@ -78,12 +100,29 @@ function jitterLocomotion(g: Genome, rng: Rng, rate: number): void {
 
 /** Rare: switch swim style. Switching to fish nudges a tail fin in (free-form). */
 function switchLocomotion(g: Genome, rng: Rng): void {
-  const modes = ["undulate", "fish", "pulse", "drift"] as const;
+  const modes = ["undulate", "fish", "pulse", "drift", "row"] as const;
   const next = rng.pick(modes.filter((m) => m !== g.locomotion.mode));
   g.locomotion.mode = next;
   if (next === "fish") {
     const hasFin = g.segments.some((s) => s.parts.some((p) => p.type === "fin"));
     if (!hasFin) g.segments[g.segments.length - 1].parts.push(makePart("fin", { along: 1, params: { size: 1.4 } }));
+  } else if (next === "row") {
+    // Ensure a mirrored pair of finned, muscled side arms to row with.
+    const hasArms = g.segments.some((s) => s.muscle && Math.abs(s.angle) > 0.7);
+    if (!hasArms) {
+      const root = 0;
+      for (const side of [1, -1] as const) {
+        g.segments.push({
+          parent: root,
+          length: rng.range(8, 12),
+          width: 3,
+          angle: side * rng.range(0.9, 1.3),
+          material: "soft",
+          muscle: { strength: 1.3, rhythm: 2, phase: 0, flexRange: 0.9 },
+          parts: [makePart("fin", { along: 1, side, facing: side * 1.1, params: { size: 1.6 } })],
+        });
+      }
+    }
   }
 }
 
@@ -106,18 +145,71 @@ function jitterPart(part: PartGene, rng: Rng, rate: number): void {
   if (rng.chance(0.15 * rate)) part.along = clamp(part.along + rng.gaussian(0, 0.15), 0, 1);
 }
 
+/** Moderate symmetry bias: how often a new segment/part is mirrored left<->right. */
+const MIRROR_CHANCE = 0.6;
+
 function addSegment(g: Genome, rng: Rng): void {
+  if (g.trophic === "autotroph") {
+    addSegmentPlant(g, rng);
+    return;
+  }
   const parent = rng.int(0, g.segments.length);
   const withMuscle = rng.chance(0.7);
-  g.segments.push({
-    parent,
-    length: rng.range(6, 14),
-    width: rng.range(3, 8),
-    angle: rng.gaussian(0, 0.5),
-    material: rng.pick(["soft", "soft", "rigid"] as const),
-    muscle: withMuscle ? { strength: rng.range(0.6, 1.6), rhythm: rng.range(1.5, 3.5), phase: rng.range(0, Math.PI * 2), flexRange: rng.range(0.4, 1) } : null,
-    parts: [],
-  });
+  const muscle = withMuscle
+    ? { strength: rng.range(0.6, 1.6), rhythm: rng.range(1.5, 3.5), phase: rng.range(0, Math.PI * 2), flexRange: rng.range(0.4, 1) }
+    : null;
+  const length = rng.range(8, 16);
+  const width = rng.range(3, 7);
+  const material = rng.pick(["soft", "soft", "rigid"] as const);
+  const angle = rng.gaussian(0, 0.5);
+  g.segments.push({ parent, length, width, angle, material, muscle, parts: [] });
+  // Bias toward bilateral symmetry: usually add a mirrored sibling.
+  if (Math.abs(angle) > 0.05 && rng.chance(MIRROR_CHANCE)) {
+    g.segments.push({
+      parent,
+      length,
+      width,
+      angle: -angle,
+      material,
+      muscle: muscle ? { ...muscle } : null,
+      parts: [],
+    });
+  }
+}
+
+/**
+ * Plant growth: branch off a random existing segment (tree-like), often add a
+ * radial fan around the hub, and tip new growth with leaves — producing
+ * coral/rosette/kelp/algae forms. Plenty of randomness leaves room for
+ * unstructured plants. Plants are rooted, so segments carry no muscle.
+ */
+function addSegmentPlant(g: Genome, rng: Rng): void {
+  const parent = rng.int(0, g.segments.length);
+  const baseAngle = rng.gaussian(0, 0.7);
+  const len = rng.range(7, 14);
+  const width = rng.range(2.5, 5);
+  const grow = (angle: number, scale: number): SegmentGene => {
+    const seg: SegmentGene = {
+      parent,
+      length: len * scale,
+      width: width * scale,
+      angle,
+      material: rng.pick(["soft", "soft", "rigid"] as const),
+      muscle: null,
+      parts: [],
+    };
+    if (rng.chance(0.6)) seg.parts.push(makePart("leaf", { along: 1, side: angle >= 0 ? 1 : -1, params: { area: rng.range(0.8, 2) } }));
+    return seg;
+  };
+  g.segments.push(grow(baseAngle, 1));
+  // Radial fan: a few more branches around the same hub at rotated angles.
+  if (rng.chance(0.4)) {
+    const fan = rng.int(1, 3);
+    for (let k = 1; k <= fan; k++) {
+      const a = baseAngle + k * rng.range(0.5, 1.0) * (rng.chance(0.5) ? 1 : -1);
+      g.segments.push(grow(a, rng.range(0.7, 1.05)));
+    }
+  }
 }
 
 function removeSegment(g: Genome, rng: Rng): void {
@@ -132,8 +224,34 @@ function removeSegment(g: Genome, rng: Rng): void {
 
 function addPart(g: Genome, rng: Rng): void {
   const seg = rng.pick(g.segments);
-  const type = rng.pick(PART_TYPES);
-  seg.parts.push(makePart(type, { along: rng.next(), side: rng.chance(0.5) ? 1 : -1, facing: rng.range(-Math.PI, Math.PI) }));
+  // Only parts allowed for this trophic type (autotrophs can't grow mouths, etc.).
+  const type = rng.pick(allowedParts(g.trophic));
+  const along = rng.next();
+  const side = rng.chance(0.5) ? 1 : -1;
+  const facing = rng.range(-Math.PI, Math.PI);
+  seg.parts.push(makePart(type, { along, side, facing }));
+  // Bias toward symmetry: usually add the matching part on the opposite side.
+  if (rng.chance(MIRROR_CHANCE)) {
+    seg.parts.push(makePart(type, { along, side: -side, facing: -facing }));
+  }
+}
+
+/** Rare: flip trophic type, stripping conflicting parts and adding the new energy organ. */
+function switchTrophic(g: Genome, rng: Rng): void {
+  if (g.trophic === "autotroph") {
+    g.trophic = "heterotroph";
+    sanitizeTrophic(g); // drop leaves
+    if (!g.segments.some((s) => s.parts.some((p) => p.type === "mouth"))) {
+      rng.pick(g.segments).parts.push(makePart("mouth", { along: 0, facing: Math.PI }));
+    }
+  } else {
+    g.trophic = "autotroph";
+    sanitizeTrophic(g); // drop mouths + digestive
+    if (!g.segments.some((s) => s.parts.some((p) => p.type === "leaf"))) {
+      rng.pick(g.segments).parts.push(makePart("leaf", { along: 0.6, params: { area: 1.2, efficiency: 0.6 } }));
+    }
+  }
+  biasHueByTrophic(g); // recolor toward the new trophic band
 }
 
 function removePart(g: Genome, rng: Rng): void {
@@ -175,8 +293,9 @@ function duplicateChain(g: Genome, rng: Rng): void {
   if (g.segments.length > 10) return;
   const src = rng.int(0, g.segments.length);
   const copy: SegmentGene = JSON.parse(JSON.stringify(g.segments[src]));
-  copy.parent = src;
-  copy.angle += rng.gaussian(0, 0.4);
+  copy.parent = g.segments[src].parent >= 0 ? g.segments[src].parent : src;
+  // Bias toward a mirrored limb (paired appendage) rather than a random offshoot.
+  copy.angle = rng.chance(MIRROR_CHANCE) ? -g.segments[src].angle : copy.angle + rng.gaussian(0, 0.4);
   g.segments.push(copy);
 }
 

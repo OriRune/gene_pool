@@ -14,13 +14,12 @@ export function dietPreferenceOf(g: Genome): number {
   return t < 1e-6 ? 0 : (animal - plant) / t;
 }
 
-export type DietLabel = "autotroph" | "herbivore" | "carnivore" | "omnivore" | "mixotroph";
+export type DietLabel = "autotroph" | "herbivore" | "carnivore" | "omnivore";
 
 export function dietLabel(g: Genome): DietLabel {
-  const hasLeaf = g.segments.some((s) => s.parts.some((p) => p.type === "leaf"));
-  const hasMouth = g.segments.some((s) => s.parts.some((p) => p.type === "mouth"));
-  if (hasLeaf && !hasMouth) return "autotroph";
-  if (hasLeaf && hasMouth) return "mixotroph";
+  // Strict trophic split: autotrophs are plants; everything else is classified
+  // by what its mouth(s) prefer.
+  if (g.trophic === "autotroph") return "autotroph";
   const bias = dietPreferenceOf(g);
   if (bias > 0.33) return "carnivore";
   if (bias < -0.33) return "herbivore";

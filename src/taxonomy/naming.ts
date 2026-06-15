@@ -29,6 +29,7 @@ const MOTION_ADJ: Record<Genome["locomotion"]["mode"], string[]> = {
   fish: ["Darting", "Flicker", "Swift", "Quick"],
   pulse: ["Pulsing", "Bell", "Throbbing", "Drift"],
   drift: ["Drifting", "Wafting", "Floating", "Idle"],
+  row: ["Rowing", "Oared", "Paddling", "Sweeping"],
 };
 
 export function generateName(genome: Genome, rng: Rng): string {
@@ -36,7 +37,7 @@ export function generateName(genome: Genome, rng: Rng): string {
   const diet = dietPreferenceOf(genome);
   const partCount = genome.segments.reduce((n, s) => n + s.parts.length, 0);
   const hasSpike = genome.segments.some((s) => s.parts.some((p) => p.type === "spike"));
-  const isAuto = genome.segments.some((s) => s.parts.some((p) => p.type === "leaf")) && diet === 0;
+  const isAuto = genome.trophic === "autotroph";
 
   const nouns = isAuto ? PLANT_NOUNS : diet > 0.2 ? CARNIVORE_NOUNS : HERBIVORE_NOUNS;
   const noun = rng.pick(nouns);

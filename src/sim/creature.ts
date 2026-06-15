@@ -40,8 +40,17 @@ export class Creature {
   alive = true;
   deathCause: DeathCause | null = null;
 
+  /** Corpse state: a dead body that lingers, drifts, decays, and can be scavenged. */
+  corpse = false;
+  corpseTimer = 0;
+  corpseLifetime = 1;
+  /** Guards one-time death bookkeeping (species/history/event) at the moment of death. */
+  deathProcessed = false;
+
   /** Heading the body is currently pointing (radians), derived from the spine. */
   heading = 0;
+  /** Holdfast position for rooted autotrophs (base segment anchors here). */
+  anchor: Vec2 = { x: 0, y: 0 };
   /** Oscillator phase accumulator driving muscles. */
   phase = 0;
   intent: BrainIntent = { drive: 0, turn: 0, bite: false, mate: false, state: "idle" };
@@ -93,6 +102,9 @@ export class Creature {
     this.birthTime = args.birthTime;
     this.ageLimit = args.ageLimit;
     this.heading = args.angle;
+    // Rooted autotrophs hold fast where their base segment was born.
+    const baseNode = this.phenotype.nodes[this.phenotype.segments[0].baseNode];
+    this.anchor = baseNode ? { x: baseNode.pos.x, y: baseNode.pos.y } : { x: args.origin.x, y: args.origin.y };
   }
 
   computeMaxEnergy(): number {
@@ -106,9 +118,9 @@ export class Creature {
     return centroid(this.phenotype);
   }
 
-  /** True if this creature relies mainly on photosynthesis. */
+  /** True if this creature is a photosynthesising plant (authoritative trophic gene). */
   isAutotroph(): boolean {
-    return this.phenotype.hasLeaf && !this.phenotype.hasMouth;
+    return this.genome.trophic === "autotroph";
   }
 
   energyFraction(): number {

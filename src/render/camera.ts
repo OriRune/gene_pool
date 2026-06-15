@@ -35,6 +35,16 @@ export class Camera {
     this.y = p.y;
   }
 
+  /**
+   * Smoothly ease the camera toward a target (frame-rate independent), so
+   * following a jittery, fast-moving creature glides instead of snapping.
+   */
+  follow(p: Vec2, dt: number, k = 4): void {
+    const t = 1 - Math.exp(-k * dt);
+    this.x += (p.x - this.x) * t;
+    this.y += (p.y - this.y) * t;
+  }
+
   resize(w: number, h: number): void {
     this.viewW = w;
     this.viewH = h;

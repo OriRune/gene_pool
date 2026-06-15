@@ -35,7 +35,8 @@ export function senseWorld(c: Creature, grid: SpatialHash<Creature>, env: Enviro
   let bestMate = Infinity;
 
   grid.queryRadius(pos, range, (other) => {
-    if (other === c || !other.alive) return;
+    // Corpses count as food (scavenging) but never as threats or mates.
+    if (other === c || (!other.alive && !other.corpse)) return;
     const opos = other.position();
     const dx = opos.x - pos.x;
     const dy = opos.y - pos.y;
@@ -55,8 +56,8 @@ export function senseWorld(c: Creature, grid: SpatialHash<Creature>, env: Enviro
       p.foodIsPlant = otherIsPlant;
     }
 
-    // Threat: a larger creature that can eat animals (a predator), seen by eye.
-    if (visibleByEye && isPredatorTo(other, c) && d < bestThreat) {
+    // Threat: a larger LIVING predator, seen by eye.
+    if (visibleByEye && other.alive && isPredatorTo(other, c) && d < bestThreat) {
       bestThreat = d;
       p.threatDir = dir;
       p.threatDist = d;
@@ -65,6 +66,7 @@ export function senseWorld(c: Creature, grid: SpatialHash<Creature>, env: Enviro
     // Mate: same-ish species, compatible sexual reproduction.
     if (
       (visibleByEye || visibleByChem) &&
+      other.alive &&
       c.phenotype.hasSexual &&
       other.phenotype.hasSexual &&
       other.speciesId === c.speciesId &&

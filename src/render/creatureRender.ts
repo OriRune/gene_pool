@@ -38,9 +38,22 @@ export function drawCreatureBody(ctx: CanvasRenderingContext2D, cam: Camera, c: 
   const screenR = ph.boundRadius * z;
   const tier: Tier = screenR < 5 ? 0 : screenR < 16 ? 1 : 2;
 
+  // Autotrophs render as rooted plants (stems + fronds), never the animal body.
+  if (c.genome.trophic === "autotroph" && !c.corpse) {
+    drawPlant(ctx, cam, c, env, tier, screenR);
+    return;
+  }
+
+  // Corpses desaturate and fade as they decay.
+  const decay = c.corpse ? clamp(c.corpseTimer / Math.max(1, c.corpseLifetime), 0, 1) : 1;
+  const hue = a.hue;
+  const sat = c.corpse ? a.saturation * 0.18 : a.saturation;
+  const lit = c.corpse ? a.lightness * 0.55 : a.lightness;
+
   // Firmer bodies; only true jellies / high-transparency genes stay translucent.
-  const jelly = mode === "pulse";
-  const alpha = clamp(1 - a.transparency * (jelly ? 1 : 0.5), jelly ? 0.4 : 0.62, 1);
+  const jelly = mode === "pulse" && !c.corpse;
+  const baseAlpha = clamp(1 - a.transparency * (jelly ? 1 : 0.5), jelly ? 0.4 : 0.62, 1);
+  const alpha = c.corpse ? clamp(0.15 + 0.5 * decay, 0.12, 0.7) : baseAlpha;
 
   // Pulse creatures squish their bell toward the centroid in render-space.
   const squish = jelly ? pulseSquish(c) : 0;
@@ -51,7 +64,7 @@ export function drawCreatureBody(ctx: CanvasRenderingContext2D, cam: Camera, c: 
   // --- Tier 0: a single soft blob, oriented along heading ---
   if (tier === 0) {
     const s = cam.worldToScreen(ctr);
-    ctx.fillStyle = hsla(a.hue, a.saturation, a.lightness, alpha);
+    ctx.fillStyle = hsla(hue, sat, lit, alpha);
     ctx.beginPath();
     ctx.ellipse(s.x, s.y, Math.max(1.5, screenR * 0.85), Math.max(1, screenR * 0.5), c.heading, 0, Math.PI * 2);
     ctx.fill();
@@ -69,10 +82,10 @@ export function drawCreatureBody(ctx: CanvasRenderingContext2D, cam: Camera, c: 
   }
 
   // Behind-body accents (bell dome, tail fin) so the body sits on top.
-  drawModeAccentBehind(ctx, cam, c, wpos, tier, alpha, mainChain);
+  if (!c.corpse) drawModeAccentBehind(ctx, cam, c, wpos, tier, alpha, mainChain);
 
   if (tier === 2) {
-    // Directional volume shading across the body width.
+    // Subtle, flatter volume shading so the OUTLINE stays the dominant read.
     const s = cam.worldToScreen(ctr);
     const perp = { x: Math.cos(c.heading + Math.PI / 2), y: Math.sin(c.heading + Math.PI / 2) };
     const grad = ctx.createLinearGradient(
@@ -81,28 +94,100 @@ export function drawCreatureBody(ctx: CanvasRenderingContext2D, cam: Camera, c: 
       s.x + perp.x * screenR,
       s.y + perp.y * screenR,
     );
-    grad.addColorStop(0, hsla(a.hue, a.saturation, a.lightness * 0.6, alpha));
-    grad.addColorStop(0.45, hsla(a.hue, a.saturation, a.lightness, alpha));
-    grad.addColorStop(1, hsla(a.hue, a.saturation, Math.min(0.95, a.lightness + 0.22), alpha));
+    grad.addColorStop(0, hsla(hue, sat, lit * 0.82, alpha));
+    grad.addColorStop(0.5, hsla(hue, sat, lit, alpha));
+    grad.addColorStop(1, hsla(hue, sat, Math.min(0.95, lit + 0.1), alpha));
     ctx.fillStyle = grad;
     ctx.fill(path);
-    drawPattern(ctx, cam, path, c, alpha);
+    if (!c.corpse) drawPattern(ctx, cam, path, c, alpha);
   } else {
-    ctx.fillStyle = hsla(a.hue, a.saturation, a.lightness, alpha);
+    ctx.fillStyle = hsla(hue, sat, lit, alpha);
     ctx.fill(path);
   }
 
-  // Crisp rim outline for definition (the anti-mushiness).
-  ctx.strokeStyle = hsla(a.hue, a.saturation, a.lightness * 0.42, Math.min(1, alpha + 0.2));
-  ctx.lineWidth = Math.max(0.6, 1 * z);
+  // Bold dark rim outline — the body frame is the primary silhouette cue.
+  ctx.strokeStyle = hsla(hue, Math.min(1, sat + 0.1), lit * 0.3, Math.min(1, alpha + 0.35));
+  ctx.lineWidth = Math.max(1.2, 1.8 * z);
   ctx.lineJoin = "round";
   ctx.stroke(path);
+
+  if (c.corpse) return; // decaying husk: no accents or animated parts
 
   drawModeAccentFront(ctx, cam, c, wpos, tier, alpha, mainChain);
 
   // --- Parts ---
   for (const seg of ph.segments) {
     for (const part of seg.parts) drawPart(ctx, cam, part, c, tier, wpos, env);
+  }
+}
+
+// --- plant renderer ------------------------------------------------------
+/**
+ * Rooted autotroph: green stems/branches (tapering strokes following the segment
+ * graph) with prominent leaf blades. Radial/branching/kelp/mat forms read
+ * straight from the genome's segment layout; the body sways from physics.
+ */
+function drawPlant(ctx: CanvasRenderingContext2D, cam: Camera, c: Creature, env: Environment, tier: Tier, screenR: number): void {
+  const ph = c.phenotype;
+  const a = c.genome.appearance;
+  const z = cam.zoom;
+  // Pull the stem color firmly into green, keyed off the genome hue for variety.
+  const stemHue = 95 + ((a.hue - 130) * 0.25 + 360) % 40;
+  const alpha = clamp(1 - a.transparency * 0.4, 0.6, 1);
+
+  if (tier === 0) {
+    const s = cam.worldToScreen(c.position());
+    ctx.fillStyle = hsla(stemHue, 0.55, 0.42, alpha);
+    ctx.beginPath();
+    ctx.ellipse(s.x, s.y, Math.max(1.5, screenR * 0.8), Math.max(1, screenR * 0.7), 0, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  // Holdfast nub at the base.
+  const base0 = cam.worldToScreen(ph.nodes[ph.segments[0].baseNode].pos);
+  ctx.fillStyle = hsla(35, 0.35, 0.3, alpha);
+  dot(ctx, base0.x, base0.y, Math.max(1.5, 2.5 * z));
+
+  // Stems (back to front: roots first).
+  ctx.lineCap = "round";
+  const maxD = Math.max(1, ph.maxChainDepth);
+  for (const seg of ph.segments) {
+    const base = cam.worldToScreen(ph.nodes[seg.baseNode].pos);
+    const tip = cam.worldToScreen(ph.nodes[seg.tipNode].pos);
+    const fade = 0.28 + 0.12 * (1 - seg.chainDepth / maxD);
+    ctx.strokeStyle = hsla(stemHue + 10, 0.5, fade, alpha);
+    ctx.lineWidth = Math.max(1, seg.width * 0.35 * z);
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.stroke();
+  }
+
+  // Leaf blades — the prominent, recognizably-plant element.
+  for (const seg of ph.segments) {
+    for (const part of seg.parts) {
+      if (part.def.type !== "leaf") continue;
+      const p = cam.worldToScreen(part.worldPos);
+      const area = part.gene.params.area ?? 1;
+      const light = env.lightAt(part.worldPos);
+      const lh = stemHue + 15;
+      ctx.fillStyle = hsla(lh, 0.6, 0.4 + 0.18 * light, alpha);
+      ctx.strokeStyle = hsla(lh, 0.55, 0.28, alpha * 0.8);
+      ctx.lineWidth = Math.max(0.5, 0.6 * z);
+      const rx = Math.max(3, 4.5 * area * z);
+      const ry = Math.max(1.6, 2.2 * area * z);
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, rx, ry, part.worldFacing, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      if (tier === 2) {
+        ctx.beginPath();
+        ctx.moveTo(p.x - Math.cos(part.worldFacing) * rx, p.y - Math.sin(part.worldFacing) * rx);
+        ctx.lineTo(p.x + Math.cos(part.worldFacing) * rx, p.y + Math.sin(part.worldFacing) * rx);
+        ctx.stroke();
+      }
+    }
   }
 }
 

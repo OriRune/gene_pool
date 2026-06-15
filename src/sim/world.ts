@@ -1,7 +1,8 @@
 import { Creature } from "./creature";
 import { Environment, type EnvironmentConfig } from "./environment";
 import { Ecosystem } from "./ecosystem";
-import { stepPhysics } from "./physics";
+import { stepPhysics, stepCorpsePhysics } from "./physics";
+import { destroySegment } from "./feeding";
 import { senseWorld } from "./senses";
 import { think } from "./brain";
 import { resolveFeeding } from "./feeding";
@@ -15,13 +16,18 @@ import { SpatialHash } from "../core/spatialHash";
 import { EventBus } from "../core/eventBus";
 import { Rng } from "../core/rng";
 import { IdGen } from "../core/idGen";
-import type { Genome } from "../genome/genome";
+import { sanitizeTrophic, type Genome } from "../genome/genome";
 import type { Vec2 } from "../core/vec2";
 import type { SimEvents } from "./events";
 
 export interface WorldConfig extends EnvironmentConfig {
   seed: number;
 }
+
+/** Sim-seconds a corpse lingers before fully decaying. */
+const CORPSE_LIFETIME = 30;
+/** Max simultaneous corpses (oldest dropped beyond this) to bound cost. */
+const CORPSE_MAX = 80;
 
 /**
  * The running pool. Owns all creatures and the environment and advances the
@@ -76,6 +82,9 @@ export class World {
     generation: number,
     parentId: number | null,
   ): Creature {
+    // Single chokepoint: guarantee no creature violates the plant XOR animal rule,
+    // whatever the genome's source (seed, offspring, builder, archive, import).
+    sanitizeTrophic(genome);
     const speciesId = this.species.classify(genome, this.env.time);
     const ageLimit = 70 + this.rng.range(-10, 40) + genome.segments.length * 5;
     const c = new Creature({
@@ -105,14 +114,18 @@ export class World {
     this.env.update(dt);
     this.announceSeason();
 
-    // Broad-phase index for senses, feeding, mating.
+    // Broad-phase index for senses, feeding, mating. Corpses are included so
+    // they can be sensed and scavenged.
     this.grid.clear();
-    for (const c of this.creatures) if (c.alive) this.grid.insert(c, c.position());
+    for (const c of this.creatures) if (c.alive || c.corpse) this.grid.insert(c, c.position());
 
     // Per-creature systems. Offscreen creatures think less often (LOD) to keep
     // hundreds of bodies cheap; their physics/feeding/energy still run fully.
     for (const c of this.creatures) {
-      if (!c.alive) continue;
+      if (!c.alive) {
+        if (c.corpse) this.decayCorpse(c, dt);
+        continue;
+      }
       const detailed = this.viewport === null || this.onscreen(c) || (this.ticks + c.id) % 3 === 0;
       if (detailed) {
         senseWorld(c, this.grid, this.env);
@@ -124,41 +137,60 @@ export class World {
       stepEnergy(c, this.env, dt);
     }
 
-    // Reproduction, gated by carrying capacity. We stop collecting births once
-    // the projected population would reach the cap, so a single step can't
-    // overshoot far past it (avoids boom/bust thrash and runaway counts).
+    // Reproduction, gated by carrying capacity. Autotrophs are also capped at a
+    // fraction of the total so fast-budding plants can't fill every slot and
+    // starve out the animals — this reserves an ecological niche for heterotrophs.
     const cap = this.env.cfg.carryingCapacity;
+    const autotrophCap = Math.floor(cap * 0.6);
     let alive = 0;
-    for (const c of this.creatures) if (c.alive) alive++;
+    let autos = 0;
+    for (const c of this.creatures)
+      if (c.alive) {
+        alive++;
+        if (c.isAutotroph()) autos++;
+      }
     if (alive < cap) {
       const births = [];
+      let autoBirths = 0;
       for (const c of this.creatures) {
         if (!c.alive) continue;
         if (alive + births.length >= cap) break;
+        if (c.isAutotroph() && autos + autoBirths >= autotrophCap) continue;
         const spec = tryReproduce(c, this.rng, this.env.cfg.mutationRate);
-        if (spec) births.push(spec);
+        if (spec) {
+          births.push(spec);
+          if (c.isAutotroph()) autoBirths++;
+        }
       }
       for (const s of births) {
         this.spawn(s.genome, s.origin, s.angle, s.energy, s.generation, s.parentId);
       }
     }
 
-    // Remove the dead.
-    if (this.creatures.some((c) => !c.alive)) {
-      for (const c of this.creatures) {
-        if (!c.alive) {
-          this.species.onDeath(c.speciesId, this.env.time);
-          this.history.onDeath(c);
-          this.bus.emit("death", {
-            creatureId: c.id,
-            speciesId: c.speciesId,
-            cause: c.deathCause ?? "starved",
-            age: c.age,
-          });
-        }
+    // Process newly-dead creatures once: bookkeeping, then either leave a corpse
+    // (any death except being eaten) or remove outright.
+    for (const c of this.creatures) {
+      if (c.alive || c.deathProcessed) continue;
+      c.deathProcessed = true;
+      this.species.onDeath(c.speciesId, this.env.time);
+      this.history.onDeath(c);
+      this.bus.emit("death", {
+        creatureId: c.id,
+        speciesId: c.speciesId,
+        cause: c.deathCause ?? "starved",
+        age: c.age,
+      });
+      if (c.deathCause !== "eaten") {
+        c.corpse = true;
+        c.corpseLifetime = CORPSE_LIFETIME;
+        c.corpseTimer = CORPSE_LIFETIME;
+        // Leave scavengeable biomass even if it starved.
+        c.energy = Math.max(c.energy, c.maxEnergy * 0.3);
       }
-      this.creatures = this.creatures.filter((c) => c.alive);
     }
+    // Keep living creatures and lingering corpses; drop the rest.
+    this.creatures = this.creatures.filter((c) => c.alive || (c.corpse && c.corpseTimer > 0));
+    this.capCorpses();
 
     this.ecosystem.update(dt);
     this.history.sample(this, dt);
@@ -166,7 +198,30 @@ export class World {
   }
 
   livingCount(): number {
-    return this.creatures.length;
+    let n = 0;
+    for (const c of this.creatures) if (c.alive) n++;
+    return n;
+  }
+
+  /** Advance a corpse: drift, age out, and break apart over time. */
+  private decayCorpse(c: Creature, dt: number): void {
+    c.corpseTimer -= dt;
+    stepCorpsePhysics(c, this.env, dt);
+    refreshPartTransforms(c.phenotype);
+    // Slowly shed segments (visible break-apart) as decay progresses.
+    if (c.phenotype.segments.length > 1 && this.rng.chance(dt * 0.15)) {
+      destroySegment(c, this.rng.int(1, c.phenotype.segments.length));
+    }
+    if (c.energy <= 0 || c.phenotype.segments.length === 0) c.corpseTimer = 0;
+  }
+
+  /** Cap corpse count, dropping the most-decayed first. */
+  private capCorpses(): void {
+    const corpses = this.creatures.filter((c) => c.corpse);
+    if (corpses.length <= CORPSE_MAX) return;
+    corpses.sort((a, b) => a.corpseTimer - b.corpseTimer);
+    const cull = new Set(corpses.slice(0, corpses.length - CORPSE_MAX));
+    this.creatures = this.creatures.filter((c) => !cull.has(c));
   }
 
   private onscreen(c: Creature): boolean {

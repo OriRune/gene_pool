@@ -8,12 +8,15 @@ import { seedAutotroph, seedGrazer, makePart, defaultBrain, defaultMetabolism } 
 import {
   cloneGenome,
   defaultLocomotion,
+  sanitizeTrophic,
+  allowedParts,
   PART_TYPES,
   LOCOMOTION_MODES,
   type Genome,
   type SegmentGene,
   type Material,
   type LocomotionMode,
+  type TrophicType,
 } from "../genome/genome";
 import type { Creature } from "../sim/creature";
 
@@ -258,7 +261,7 @@ export class BuilderMode {
       });
       partsWrap.appendChild(chip);
     });
-    const addPart = select(["+ part", ...PART_TYPES], "+ part", (v) => {
+    const addPart = select(["+ part", ...allowedParts(this.genome.trophic)], "+ part", (v) => {
       if (v !== "+ part") {
         seg.parts.push(makePart(v as (typeof PART_TYPES)[number], { along: 0.5, side: 1 }));
         this.rebuild();
@@ -304,6 +307,16 @@ export class BuilderMode {
         }),
       ),
     );
+    sec.appendChild(
+      labelled(
+        "trophic",
+        select(["autotroph", "heterotroph"], this.genome.trophic, (v) => {
+          this.genome.trophic = v as TrophicType;
+          sanitizeTrophic(this.genome); // drop now-forbidden parts
+          this.rebuild();
+        }),
+      ),
+    );
     return sec;
   }
 
@@ -334,6 +347,7 @@ function blankGenome(): Genome {
     metabolism: defaultMetabolism(),
     appearance: { hue: 200, saturation: 0.7, lightness: 0.55, pattern: 0, patternKind: 0, transparency: 0.1 },
     locomotion: defaultLocomotion(),
+    trophic: "heterotroph",
     reproduction: "asexual",
   };
 }

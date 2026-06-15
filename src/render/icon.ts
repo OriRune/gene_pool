@@ -47,6 +47,29 @@ export function renderIcon(genome: Genome, size: number): string {
   const a = genome.appearance;
   const alpha = Math.max(0.45, 1 - a.transparency * 0.5);
 
+  // Autotrophs render as green stems + leaf blades (matches the plant renderer).
+  if (genome.trophic === "autotroph") {
+    ctx.lineCap = "round";
+    for (const seg of ph.segments) {
+      const base = ph.nodes[seg.baseNode].pos;
+      const tip = ph.nodes[seg.tipNode].pos;
+      ctx.strokeStyle = "hsla(110, 50%, 32%, 0.95)";
+      ctx.lineWidth = Math.max(1, seg.width * 0.35 * scale);
+      ctx.beginPath();
+      ctx.moveTo(tx(base.x), ty(base.y));
+      ctx.lineTo(tx(tip.x), ty(tip.y));
+      ctx.stroke();
+    }
+    for (const seg of ph.segments) {
+      for (const part of seg.parts) {
+        if (part.def.type !== "leaf") continue;
+        ctx.fillStyle = "rgba(120,205,130,0.9)";
+        dot(ctx, tx(part.worldPos.x), ty(part.worldPos.y), Math.max(1.5, 2.5));
+      }
+    }
+    return canvas.toDataURL("image/png");
+  }
+
   // Spine-ribbon silhouette (one path, filled once — matches the live look).
   const path = new Path2D();
   for (const chain of chainsOf(ph)) {

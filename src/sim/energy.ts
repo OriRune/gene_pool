@@ -65,6 +65,8 @@ function moveCostFactor(c: Creature): number {
   switch (c.genome.locomotion.mode) {
     case "fish":
       return 1.3;
+    case "row":
+      return 1.1;
     case "pulse":
       return 0.85;
     case "drift":
